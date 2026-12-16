@@ -10,8 +10,8 @@ android {
         applicationId 'com.allijeong2001.taotaoxiaoman'
         minSdk 21
         targetSdk 34
-        versionCode 3
-        versionName '2.1.0'
+        versionCode 4
+        versionName '2.2.0'
     }
 
     // 用 debug 密钥给 release 签名，保证 CI 构建的 APK 可直接安装，无需管理正式 keystore。
