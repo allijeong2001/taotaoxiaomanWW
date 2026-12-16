@@ -1,0 +1,19 @@
+{
+  "name": "维维 · AI 虚拟角色陪伴",
+  "short_name": "维维",
+  "description": "微信风聊天 · 粤语角色 · 多面具 · 本地存储",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
