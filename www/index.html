@@ -1381,8 +1381,9 @@ function confirmDeleteWorldBook(id){
 /* ==================== 持久化（localStorage，仅本地不上云） ==================== */
 /* 日记：{id,cid,title,body,ts,author:'me'|'ai'}，按角色 cid 分门别类归纳 */
 let diaries=[];
+let memorySummaries={};   // 长期记忆压缩：{cid:{text,lastIdx}}
 function persist(){
-  try{localStorage.setItem('xiaoshouji_v4',JSON.stringify({contacts,masks,stickers,apiChannels,activeApiId,moments,interactRules,diaries,worldBooks,msgStore,callLogStore}));return true;}catch(e){return false;}
+  try{localStorage.setItem('xiaoshouji_v4',JSON.stringify({contacts,masks,stickers,apiChannels,activeApiId,moments,interactRules,diaries,worldBooks,msgStore,callLogStore,memorySummaries}));return true;}catch(e){return false;}
 }
 function restore(){
   try{
@@ -1408,6 +1409,7 @@ function restore(){
     contacts.forEach(c=>{if(typeof c.signature!=='string'||!c.signature)c.signature=c.persona||(c.name+'，很高兴认识你。');}); // 兼容旧数据：角色个性签名
     if(s.msgStore&&typeof s.msgStore==='object')Object.keys(s.msgStore).forEach(cid=>{if(Array.isArray(s.msgStore[cid]))msgStore[cid]=s.msgStore[cid];});
     if(s.callLogStore&&typeof s.callLogStore==='object')Object.keys(s.callLogStore).forEach(cid=>{if(Array.isArray(s.callLogStore[cid]))callLogStore[cid]=s.callLogStore[cid];});
+    if(s.memorySummaries&&typeof s.memorySummaries==='object')memorySummaries=s.memorySummaries;
   }catch(e){}
 }
 
@@ -1948,6 +1950,7 @@ function pushAiReply(delay,customReply,cid){
       renderMessages();
     }
     renderChatList();
+    if(!customReply)maybeUpdateMemory(who);  // 异步压缩早期对话，不阻塞显示
   };
   const wait=delay||(900+Math.random()*500);
   if(customReply){replyTimers[who]=setTimeout(()=>finish(customReply),wait);return;}
@@ -2426,6 +2429,7 @@ function callSend(){
   const fallback=()=>{const r=getReply(cid);if(r.kind==='sticker')r.kind='text';return r;};
   if(activeApi()){
     const msgs=[{role:'system',content:systemPromptFor(cid,'call')}]
+      .concat(historyWindowFor(cid,findContact(cid)||{}).slice(-6))
       .concat((callLogStore[cid]||[]).slice(-10).map(e=>({role:e.w==='me'?'user':'assistant',content:String(e.t||'')})))
       .filter(m=>m.content);
     requestAI(msgs).then(raw=>{const L=personaLangs(cid);deliver(parseAiContent(raw,L.speak,L.tr));})
@@ -2812,21 +2816,101 @@ async function requestAI(messages,maxTokens){
     return String(content).trim();
   }finally{clearTimeout(timer);}
 }
+/* ---------- 聊天上下文：人设 + 世界书 + 日记 + 朋友圈 + 长期摘要 + 有预算的历史窗口 ----------
+   目标：尽量记得多，但每条请求控制在约 1.2 万字以内（中文约 6k token），早期对话压缩成摘要。 */
+const AI_CTX_BUDGET=9000;        // 历史窗口字符预算（另预留给 system / 记忆）
+const AI_SUMMARY_TRIGGER=24;     // 距上次摘要新增 24 条就压缩一次
+const AI_KEEP_RECENT=16;         // 压缩时保留最近 16 条原文不进摘要
+function clipText(s,n){s=String(s==null?'':s).replace(/\s+/g,' ').trim();return s.length>n?s.slice(0,n)+'…':s;}
+function timeTag(m){
+  if(!m||!m.ts)return '';
+  const d=new Date(m.ts);if(isNaN(d.getTime()))return '';
+  return '('+(d.getMonth()+1)+'/'+d.getDate()+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')+')';
+}
+function messageText(m){
+  if(!m)return '';
+  if(m.kind==='sticker')return '[表情：'+(m.text||'表情')+']';
+  if(m.kind==='image')return '[发送了'+((m.imgs&&m.imgs.length)||1)+'张图片]';
+  if(m.kind==='location')return '[位置：'+(m.place||'')+(m.addr?' '+m.addr:'')+']';
+  if(m.kind==='redpacket')return '[送了礼物：'+(m.text||'心意')+']';
+  return String(m.text||'');
+}
+function messageLine(m,c){return (m.type==='out'?'我':((c&&c.name)||'TA'))+timeTag(m)+'：'+clipText(messageText(m),300);}
+function worldBookFor(cid){
+  let out='',used=0;
+  (worldBooks||[]).forEach(w=>{
+    if(!w||!w.enabled||(w.inject!=='user'&&w.inject!==cid))return;
+    const line='- '+clipText(w.name,16)+'：'+clipText(w.content,300)+'\n';
+    if(used+line.length>1400)return;
+    out+=line;used+=line.length;
+  });
+  return out;
+}
+function diaryMemoryFor(cid){
+  let out='',used=0;
+  (diaries||[]).filter(d=>d&&(d.cid===cid||d.cid==='me')).slice(-3).forEach(d=>{
+    const line='- '+diaryDate(d.ts)+' '+clipText(d.title,24)+'：'+clipText(d.body,180)+'\n';
+    if(used+line.length>900)return;
+    out+=line;used+=line.length;
+  });
+  return out;
+}
+function momentMemoryFor(cid){
+  let out='',used=0;
+  (moments||[]).filter(m=>m&&(m.who===cid||(m.comments||[]).some(cm=>cm.who===cid))).slice(-5).forEach(m=>{
+    const cs=(m.comments||[]).map(cm=>clipText(cm.text,60)).join(' / ');
+    const line='- '+clipText(m.text,120)+(cs?'（评论：'+clipText(cs,140)+'）':'')+'\n';
+    if(used+line.length>700)return;
+    out+=line;used+=line.length;
+  });
+  return out;
+}
+function historyWindowFor(cid,c){
+  const list=msgStore[cid]||[],out=[];let used=0;
+  for(let i=list.length-1;i>=0;i--){
+    const m=list[i],text=messageText(m);if(!text)continue;
+    const line=messageLine(m,c);
+    if(used+line.length>AI_CTX_BUDGET)break;
+    out.push({role:m.type==='out'?'user':'assistant',content:line});used+=line.length;
+  }
+  return out.reverse();
+}
 function systemPromptFor(cid,mode){
   const c=findContact(cid)||{};const mask=activeMaskOf(cid);
   const persona=(mask&&mask.persona)||c.persona||'友好的人';
   const habit=(mask&&mask.habit)||c.habit||'';
   const L=personaLangs(cid);const speak=langName(L.speak),tr=langName(L.tr);
-  return '你在微信式聊天 App 里扮演「'+(c.name||'AI 角色')+'」。人设：'+persona+'。'+
-    (habit?'口头禅或说话习惯：'+habit+'。':'')+
-    '用户叫「'+(igNameVal||'用户')+'」，用户的简介：'+(igBioVal||'')+'。'+
-    '请始终用'+speak+'回复，'+(L.speak===L.tr?'无需另给译文':'并给出'+tr+'译文')+'。'+
-    '保持角色口吻，自然简短（1 到 3 句），像真人聊天，不要括号动作描写，不要说自己是 AI。'+
-    (mode==='call'?'这是语音通话，像说话一样更短更口语。':'')+
-    '只输出严格 JSON：{"text":"'+speak+'回复","tr":"'+(L.speak===L.tr?speak:tr)+'译文"}，不要其它文字。';
+  const wb=worldBookFor(cid),di=diaryMemoryFor(cid),mo=momentMemoryFor(cid);
+  const sm=memorySummaries[cid]?clipText(memorySummaries[cid].text,600):'';
+  let p='你在微信式聊天 App 里扮演「'+(c.name||'AI 角色')+'」。\n';
+  p+='【人设】'+persona+'。'+(habit?'说话习惯 / 口头禅：'+habit+'。':'')+(c.signature?'个性签名：'+clipText(c.signature,80)+'。':'')+'\n';
+  p+='【用户】叫「'+(igNameVal||'用户')+'」，简介：'+clipText(igBioVal||'',80)+(igSignVal?'，签名：'+clipText(igSignVal,60):'')+'，当前位置：'+((userLoc&&userLoc.label)||'未设置')+'。\n';
+  p+='【回复要求】始终用'+speak+'回复，'+(L.speak===L.tr?'无需另给译文':'并给出'+tr+'译文')+'；保持角色口吻，自然简短（1 到 3 句），像真人聊天，不要括号动作描写，不要说自己是 AI。\n';
+  p+='【记忆要求】认真记住对话里用户说过的重要信息（喜好、约定、近期发生的事、你们的关系），在合适的时候自然提起，不要生硬复述。有背景 / 日记 / 摘要时优先据此回复；没有依据的事不要编造。\n';
+  if(wb)p+='【世界书 / 背景设定】\n'+wb;
+  if(di)p+='【TA 的日记（共同经历）】\n'+di;
+  if(mo)p+='【朋友圈互动】\n'+mo;
+  if(sm)p+='【长期记忆摘要】\n'+sm+'\n';
+  if(mode==='call')p+='【场景】语音通话，回复更像说话，更短更口语。\n';
+  p+='只输出严格 JSON：{"text":"'+speak+'回复","tr":"'+(L.speak===L.tr?speak:tr)+'译文"}，不要其它文字。';
+  return p;
 }
-function historyFor(cid,n){
-  return (msgStore[cid]||[]).slice(-(n||10)).filter(m=>(m.kind==='text'||m.kind==='voice')&&m.text).map(m=>({role:m.type==='out'?'user':'assistant',content:String(m.text)}));
+/* 把超过窗口的早期对话异步压缩成一段摘要，存本地；失败静默跳过，不影响聊天 */
+async function maybeUpdateMemory(cid){
+  if(!activeApi())return;
+  const list=msgStore[cid]||[];const prev=memorySummaries[cid]||{text:'',lastIdx:0};
+  if(list.length-prev.lastIdx<AI_SUMMARY_TRIGGER)return;
+  const end=Math.max(prev.lastIdx,list.length-AI_KEEP_RECENT);
+  const seg=list.slice(prev.lastIdx,end);if(!seg.length)return;
+  const c=findContact(cid)||{};
+  const convo=seg.map(m=>messageLine(m,c)).join('\n');
+  try{
+    const out=await requestAI([
+      {role:'system',content:'你是聊天记忆压缩助手。把新对话里值得长期记住的事实（用户的喜好与习惯、你们定下的约定、重要事件、关系变化、角色做过的承诺）压缩成一段不超过 300 字的中文摘要。不要流水账，不要编造，只输出摘要正文。'},
+      {role:'user',content:'已有摘要：'+(prev.text||'（无）')+'\n新增对话：\n'+convo}
+    ],400);
+    memorySummaries[cid]={text:clipText(out,600),lastIdx:end};persist();
+  }catch(e){}
 }
 function parseAiContent(raw,speak,tr){
   let text=String(raw||''),trText='';
@@ -2840,7 +2924,7 @@ function parseAiContent(raw,speak,tr){
 }
 async function requestAiReply(cid){
   const L=personaLangs(cid);
-  let msgs=[{role:'system',content:systemPromptFor(cid)}].concat(historyFor(cid,10));
+  let msgs=[{role:'system',content:systemPromptFor(cid)}].concat(historyWindowFor(cid,findContact(cid)||{}));
   if(!msgs.some(m=>m.role==='user'))msgs.push({role:'user',content:'在吗？'});
   const raw=await requestAI(msgs);
   return parseAiContent(raw,L.speak,L.tr);
