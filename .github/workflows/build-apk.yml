@@ -64,16 +64,17 @@ jobs:
         run: |
           APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
           echo "APK=$APK"
-          cp "$APK" taotaoxiaoman-v2.0.0.apk
-          ls -lh taotaoxiaoman-v2.0.0.apk
+          cp "$APK" taotaoxiaoman-v2.1.0.apk
+          ls -lh taotaoxiaoman-v2.1.0.apk
 
       - name: Publish APK to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.0
-          name: 维维 v2.0.0（网页原型完整打包）
+          tag_name: v2.1.0
+          name: 维维 v2.1.0（接入真实 AI 接口）
           body: |
             由本仓库 www/ 目录的网页源码直接打包，功能与网页版完全一致。
+            v2.1.0：聊天 / 语音通话 / AI 日记已接入真实 AI 接口，内置密钥在服务端，无需自己配置；也可在设置里换成自己的 OpenAI 兼容渠道。断网时自动回退演示回复。
             安装：下载 APK 直接安装即可（使用发布用的签名）。
-          files: taotaoxiaoman-v2.0.0.apk
+          files: taotaoxiaoman-v2.1.0.apk
           fail_on_unmatched_files: true
