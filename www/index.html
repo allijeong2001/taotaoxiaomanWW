@@ -2530,8 +2530,8 @@ function saveMask(){
 }
 
 /* ==================== 朋友圈 ==================== */
-/* 朋友圈译文不写死，按发布者 / 评论者的 trLang 动态计算；
-   在角色三点菜单里改语言后，重新渲染朋友圈即同步更新。 */
+/* 朋友圈译文兜底词库：按发布者 / 评论者的 trLang 选语种；
+   点「译」时优先调用真实翻译接口，失败才用这里的内置词库。 */
 function momentTrLang(who){
   if(who==='me')return 'zh-CN';
   return findContact(who)?personaLangs(who).tr:'zh-CN';
@@ -2548,7 +2548,27 @@ function momentTranslation(text,lang){
 }
 function momentTrHTML(text,who){
   if(!text)return '';
-  return `<span class="m-tr" onclick="toggleMomentTr(this)">译</span><span class="m-tr-text">${esc(momentTranslation(text,momentTrLang(who)))}</span>`;
+  return `<span class="m-tr" onclick="apiMomentTr(this, ${esc(JSON.stringify(text))}, ${esc(JSON.stringify(who))})">译</span><span class="m-tr-text"></span>`;
+}
+/* 朋友圈「译」：优先走真实 translation 接口，失败才用内置词库兜底 */
+async function apiMomentTr(el,text,who){
+  const box=el.nextElementSibling;if(!box)return;
+  if(el.dataset.tr!==undefined){
+    box.classList.toggle('show');
+    el.textContent=box.classList.contains('show')?'收起':'译';
+    return;
+  }
+  box.classList.add('show');el.textContent='译…';box.textContent='翻译中…';
+  const code=momentTrLang(who),lang=langName(code);
+  let out='';
+  if(activeApi()){
+    try{
+      out=await requestAI([{role:'system',content:'你是翻译引擎。把用户给的文本翻译成'+lang+'，只输出译文，不要解释，不要加引号。'},{role:'user',content:text}],200);
+      out=String(out||'').trim();
+    }catch(e){aiLastError=String(e.message||e);}
+  }
+  if(!out)out=momentTranslation(text,code);
+  el.dataset.tr=out;box.textContent=out;el.textContent='收起';
 }
 function renderMoments(){
   document.getElementById('momentsList').innerHTML=moments.map(m=>{
